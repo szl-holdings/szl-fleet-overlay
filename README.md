@@ -1,3 +1,5 @@
+> **Restored 2026-12-16 and consolidated.** The maintained copy of this repository now lives in [szl-holdings/uds-bundles → `fleet-overlay/`](https://github.com/szl-holdings/uds-bundles/tree/main/fleet-overlay) (consolidation PR: https://github.com/szl-holdings/uds-bundles/pull/120). This repository is kept, public, as the historical record; make new changes in uds-bundles.
+
 # szl-fleet-overlay — SZL Fleet Deployment Overlay
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)
