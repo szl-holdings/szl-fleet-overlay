@@ -84,6 +84,17 @@ See [`SZL_FLEET_OVERLAY_DESIGN.md`](https://github.com/szl-holdings/szl-fleet-ov
 
 ---
 
+The pinned Zarf seed registry uses a persistent volume. Both CI and `make cluster-create`
+retain k3s local-path storage; `make uds-init` checks that its provisioner is ready and
+its StorageClass is default before initializing Zarf. An existing cluster created with
+local storage disabled will fail this check; inspect or deliberately recreate that test
+cluster instead of assuming a memory limit caused bootstrap failure.
+
+CI runs modeled receipt diagnostics even after a bootstrap failure, then requires successful
+cluster, storage, Zarf and UDS Core outcomes. A skipped or failed bootstrap stage fails the
+public job. Forks retain the separate explicitly unavailable private-image policy; passing
+public checks does not prove private-image access or production readiness.
+
 ## Fleet Application Inventory
 
 | App / capability        | Namespace      | Port | SSO Client ID       | Peat Node |

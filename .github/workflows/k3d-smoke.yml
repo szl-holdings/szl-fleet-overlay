@@ -53,9 +53,10 @@ env:
   # clean). Verified published + pullable on GHCR from this environment:
   #   ghcr.io/defenseunicorns/packages/uds/core:1.5.0-upstream
   # (the demo/slim-dev target named in team/uds_latest_specs.md). UDS Core 1.x exists
-  # upstream; 1.5.0 is the unified target — matched to szl-uds-deployment (was 0.42.0; see #2 drift). The deploy step is continue-on-error
-  # (non-gating); public structural checks remain gating, while the full package
-  # build additionally requires the private-image credential described below.
+  # upstream; 1.5.0 is the unified target — matched to szl-uds-deployment.
+  # Bootstrap steps defer failure until modeled receipt diagnostics finish; an
+  # explicit final bootstrap gate requires cluster, storage, Zarf and Core success.
+  # The full package build additionally requires the private-image credential.
   UDS_CORE_TAG:    1.5.0-upstream
   CLUSTER_NAME:    szl-smoke
   KUBECONFIG:      /tmp/szl-smoke-kubeconfig.yaml
@@ -232,7 +233,7 @@ jobs:
 
       - name: Create k3d cluster
         id: create-cluster
-        continue-on-error: true  # k3s image may be unavailable in some runner environments
+        continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         run: |
           k3d cluster create ${{ env.CLUSTER_NAME }} \
             -p "80:80@server:*" \
@@ -242,16 +243,24 @@ jobs:
             --k3s-arg "--disable=traefik@server:*" \
             --k3s-arg "--disable=metrics-server@server:*" \
             --k3s-arg "--disable=servicelb@server:*" \
-            --k3s-arg "--disable=local-storage@server:*" \
             --image ghcr.io/defenseunicorns/uds-k3d/k3s:v1.35.4-k3s1 \
             --wait
           k3d kubeconfig get ${{ env.CLUSTER_NAME }} > ${{ env.KUBECONFIG }}
           kubectl get nodes
 
+      - name: Verify local storage prerequisites
+        id: local-storage
+        if: steps.create-cluster.outcome == 'success'
+        continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
+        timeout-minutes: 3
+        run: bash scripts/check-local-storage.sh
+        env:
+          KUBECONFIG: ${{ env.KUBECONFIG }}
+
       - name: Zarf init
         id: zarf-init
-        if: steps.create-cluster.outcome == 'success'
-        continue-on-error: true   # seed-registry can exceed a hosted runner's time/RAM budget; non-gating
+        if: steps.local-storage.outcome == 'success'
+        continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         run: |
           # download-init seeds the zarf-init package locally first; `zarf init`
           # does NOT auto-fetch it (the deploy-proof squad hit this exact blocker).
@@ -270,18 +279,19 @@ jobs:
             --confirm --log-level warn
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
-        continue-on-error: true   # UDS Core may be slow; record result, don't abort
+        continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
 
-      - name: Note (in-cluster path environment-limited — skip live smoke)
-        if: steps.create-cluster.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success'
+      - name: Capture bootstrap failure diagnostics
+        if: always() && steps.create-cluster.outcome == 'success' && (steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success')
+        timeout-minutes: 2
         run: |
-          echo "::notice title=in-cluster smoke skipped::The k3d cluster, Zarf seed registry, or UDS Core"
-          echo "::notice::could not stabilize within this hosted runner's time/RAM budget (the"
-          echo "::notice::seed-registry chart commonly exceeds GitHub-runner limits). This does NOT"
-          echo "::notice::establish in-cluster deployment readiness. The private DCP image and package"
-          echo "::notice::proof has its own job and result; public checks do not imply that it passed."
-          echo "::notice::Run the full in-cluster deploy on"
-          echo "::notice::the founder's tower per docs/WARHACKER_DEMO_RUNBOOK.md (RTX tower, 32 GB)."
+          # Metadata only: no Secrets, ConfigMaps, pod logs or credential contents.
+          kubectl --request-timeout=15s get storageclass || true
+          kubectl --request-timeout=15s get pvc -A || true
+          kubectl --request-timeout=15s get pods -A -o wide || true
+          kubectl --request-timeout=15s get events -A --field-selector type=Warning --sort-by=.metadata.creationTimestamp | tail -80 || true
+        env:
+          KUBECONFIG: ${{ env.KUBECONFIG }}
 
       - name: Apply SZL namespaces
         if: steps.uds-core.outcome == 'success'
@@ -391,6 +401,17 @@ jobs:
           done
           echo "HF Space health: PASS=$PASS  WARN=$FAIL"
           # Don't fail CI on HF Space issues — they're external; cluster is the artifact
+
+      - name: Require verified in-cluster bootstrap
+        if: always()
+        env:
+          CLUSTER_OUTCOME: ${{ steps.create-cluster.outcome }}
+          STORAGE_OUTCOME: ${{ steps.local-storage.outcome }}
+          ZARF_OUTCOME: ${{ steps.zarf-init.outcome }}
+          CORE_OUTCOME: ${{ steps.uds-core.outcome }}
+        run: |
+          python3 scripts/check_bootstrap_outcomes.py \
+            "${CLUSTER_OUTCOME}" "${STORAGE_OUTCOME}" "${ZARF_OUTCOME}" "${CORE_OUTCOME}"
 
       - name: Tear down cluster
         if: always()

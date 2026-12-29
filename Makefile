@@ -179,7 +179,6 @@ cluster-create: ## Create k3d cluster with uds-k3d settings
 	    --k3s-arg "--disable=traefik@server:*" \
 	    --k3s-arg "--disable=metrics-server@server:*" \
 	    --k3s-arg "--disable=servicelb@server:*" \
-	    --k3s-arg "--disable=local-storage@server:*" \
 	    --image ghcr.io/defenseunicorns/uds-k3d/k3s:v1.35.4-k3s1 \
 	    --wait; \
 	  echo -e "  $(GREEN)✅  cluster created$(NC)"; \
@@ -191,6 +190,7 @@ cluster-create: ## Create k3d cluster with uds-k3d settings
 
 uds-init: ## Initialize zarf in the cluster
 	@echo -e "$(YELLOW)--- uds zarf init ---$(NC)"
+	@KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml bash scripts/check-local-storage.sh
 	@export KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml && \
 	  uds zarf tools download-init 2>/dev/null || true && \
 	  uds zarf init --confirm --log-level warn
