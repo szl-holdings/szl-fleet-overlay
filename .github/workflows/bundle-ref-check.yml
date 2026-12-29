@@ -32,5 +32,5 @@ permissions:
 
 jobs:
   bundle-refs:
-    uses: szl-holdings/.github/.github/workflows/reusable-bundle-ref-check.yml@12fd7665c0b925b636efcbecc68c21483d4fa60a # .github main 2026-06-13
+    uses: szl-holdings/.github/.github/workflows/reusable-bundle-ref-check.yml@0d8b6d2f2f4296ba95d21fcb11d279313fded790 # .github main 2026-06-13
     secrets: inherit
