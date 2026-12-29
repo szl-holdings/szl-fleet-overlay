@@ -2,7 +2,8 @@
 # SZL Fleet Overlay — k3d Smoke Test CI
 #
 # Runs on every relevant PR to szl-fleet-overlay.
-# Public structural and cluster checks always run. The private DCP image smoke
+# Public structural and private-image work run independently after preflight.
+# The existing aggregate check still fails when either job fails. Private DCP image smoke
 # and full Zarf package build run only when a same-repository event receives a
 # dedicated read-only package credential; fork workflows never receive it.
 #
@@ -176,10 +177,10 @@ jobs:
           PY
 
   # ───────────────────────────────────────────────────────────────────────────
-  # Job 2: public structural cluster test plus optional private-image proof
+  # Job 2: public structural cluster work, independent of private-image access
   # ───────────────────────────────────────────────────────────────────────────
-  k3d-smoke:
-    name: k3d Smoke — public structural cluster
+  public-smoke:
+    name: Public structural cluster
     runs-on: ubuntu-22.04
     needs: preflight
     timeout-minutes: 45
@@ -229,115 +230,6 @@ jobs:
         env:
           UDS_VERSION: ${{ env.UDS_VERSION }}
 
-      - name: Detect private DCP pull credentials
-        id: dcp-credentials
-        env:
-          DCP_PULL_TOKEN: ${{ secrets.DCP_PULL_TOKEN }}
-          DCP_PULL_USERNAME: ${{ secrets.DCP_PULL_USERNAME }}
-          TRUSTED_EVENT: >-
-            ${{ (github.event_name != 'pull_request' ||
-                 github.event.pull_request.head.repo.full_name == github.repository) &&
-                github.actor != 'dependabot[bot]' }}
-        run: |
-          set -euo pipefail
-          if [ "${TRUSTED_EVENT}" = "true" ]; then
-            test -n "${DCP_PULL_USERNAME}" \
-              || { echo "Missing DCP_PULL_USERNAME for trusted CI event"; exit 1; }
-            test -n "${DCP_PULL_TOKEN}" \
-              || { echo "Missing DCP_PULL_TOKEN for trusted CI event"; exit 1; }
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-          else
-            echo "available=false" >> "${GITHUB_OUTPUT}"
-          fi
-
-      - name: Log in to GHCR for the private DCP image
-        if: steps.dcp-credentials.outputs.available == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
-        with:
-          registry: ghcr.io
-          username: ${{ secrets.DCP_PULL_USERNAME }}
-          password: ${{ secrets.DCP_PULL_TOKEN }}
-
-      - name: Pull and self-smoke the exact DCP image
-        if: steps.dcp-credentials.outputs.available == 'true'
-        env:
-          DCP_IMAGE: ghcr.io/szl-holdings/szl-defensive-control-plane@sha256:01f1fa2d3a4eb3cffb873f7393b64050df77f4383fa9d219163fa0be0bd6dce6
-        run: |
-          set -euo pipefail
-          docker pull "${DCP_IMAGE}"
-          EVENT_KEY=$(openssl rand -hex 32)
-          EVIDENCE_KEY=$(openssl rand -hex 32)
-          container=$(docker run -d --rm \
-            --name "dcp-ci-smoke-${GITHUB_RUN_ID}" \
-            --network none \
-            --read-only \
-            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
-            -e DCP_EVENT_ROOT_KEY_HEX="${EVENT_KEY}" \
-            -e DCP_EVIDENCE_KEY_HEX="${EVIDENCE_KEY}" \
-            -e DCP_TRUSTED_HOSTS=localhost \
-            "${DCP_IMAGE}" \
-            serve --db /tmp/control-plane.sqlite3 --mode cluster-readonly \
-            --host 0.0.0.0 --port 8080)
-          unset EVENT_KEY EVIDENCE_KEY
-          trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
-          for attempt in $(seq 1 30); do
-            if docker exec -i "${container}" python - <<'PY'
-          import json
-          import urllib.request
-
-          for path in ("/livez", "/readyz", "/api/build-info", "/api/lanes"):
-              request = urllib.request.Request("http://127.0.0.1:8080" + path, headers={"Host": "localhost"})
-              with urllib.request.urlopen(request, timeout=2) as response:
-                  assert response.status == 200
-                  payload = json.load(response)
-                  if path == "/readyz":
-                      assert payload["productionReady"] is False
-                      assert payload["externalConnectors"] == "UNAVAILABLE"
-                  if path == "/api/build-info":
-                      assert payload["version"] == "0.4.0"
-                      assert payload["sourceRevision"] == "cbb7bddf0b584987830617e68725e36e9ed27434"
-                      assert payload["deploymentVerified"] is False
-                  if path == "/api/lanes":
-                      assert payload["productionOperational"] is False
-          PY
-            then
-              break
-            fi
-            test "${attempt}" -lt 30
-            sleep 1
-          done
-          docker rm -f "${container}" >/dev/null
-          trap - EXIT
-
-      - name: Record unavailable private-image proof
-        if: steps.dcp-credentials.outputs.available != 'true'
-        run: |
-          echo "::notice title=private DCP proof unavailable::No dedicated read-only DCP package credential"
-          echo "::notice::was available to this event. Immutable image pull, container self-smoke, and"
-          echo "::notice::full Zarf build are UNAVAILABLE here; public manifest, lint, receipt, Helm,"
-          echo "::notice::and cluster-structure gates continue. Forks never receive the credential."
-
-      # ─── Cluster-independent deploy-SHAPE proof ──────────────────────────────
-      # A real Zarf build vendors the private immutable DCP image, so this runs
-      # only with the dedicated read-only package credential. Its absence is
-      # reported as UNAVAILABLE rather than converted into a false green proof.
-      - name: Deploy-shape proof — build the fleet Zarf package
-        if: steps.dcp-credentials.outputs.available == 'true'
-        run: |
-          set -euo pipefail
-          uds zarf package create . --confirm --no-color --log-level warn \
-            --output /tmp/fleet-pkg
-          PKG=$(find /tmp/fleet-pkg -maxdepth 1 -type f \
-            -name 'zarf-package-szl-fleet-overlay-*.tar.zst' -print -quit)
-          test -n "$PKG" || { echo "::error::fleet Zarf package was not produced"; exit 1; }
-          echo "  ✅  built deployable artifact: $(basename "$PKG") ($(du -h "$PKG" | cut -f1))"
-          uds zarf package inspect definition "$PKG" >/dev/null \
-            && echo "  ✅  package definition inspects clean"
-
-      - name: Log out of the private registry session
-        if: always() && steps.dcp-credentials.outputs.available == 'true'
-        run: docker logout ghcr.io
-
       - name: Create k3d cluster
         id: create-cluster
         continue-on-error: true  # k3s image may be unavailable in some runner environments
@@ -386,13 +278,9 @@ jobs:
           echo "::notice title=in-cluster smoke skipped::The k3d cluster, Zarf seed registry, or UDS Core"
           echo "::notice::could not stabilize within this hosted runner's time/RAM budget (the"
           echo "::notice::seed-registry chart commonly exceeds GitHub-runner limits). This does NOT"
-          if [ "${{ steps.dcp-credentials.outputs.available }}" = "true" ]; then
-            echo "::notice::indicate a fleet defect: the credentialed package proof built and inspected"
-            echo "::notice::the real fleet Zarf package. Run the full in-cluster deploy on"
-          else
-            echo "::notice::indicate a fleet defect. Public structural gates ran, but the private-image"
-            echo "::notice::and full Zarf package proofs remain explicitly UNAVAILABLE. Run the full deploy on"
-          fi
+          echo "::notice::establish in-cluster deployment readiness. The private DCP image and package"
+          echo "::notice::proof has its own job and result; public checks do not imply that it passed."
+          echo "::notice::Run the full in-cluster deploy on"
           echo "::notice::the founder's tower per docs/WARHACKER_DEMO_RUNBOOK.md (RTX tower, 32 GB)."
 
       - name: Apply SZL namespaces
@@ -520,6 +408,167 @@ jobs:
             receipts/demo-receipts.jsonl
             receipts/demo-receipts-summary.md
           retention-days: 7
+
+  # Private access failures remain gating but cannot suppress public diagnostics.
+  private-dcp-proof:
+    name: Private DCP image and package proof
+    runs-on: ubuntu-22.04
+    needs: preflight
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Detect private DCP pull credentials
+        id: dcp-credentials
+        env:
+          DCP_PULL_TOKEN: ${{ secrets.DCP_PULL_TOKEN }}
+          DCP_PULL_USERNAME: ${{ secrets.DCP_PULL_USERNAME }}
+          TRUSTED_EVENT: >-
+            ${{ (github.event_name != 'pull_request' ||
+                 github.event.pull_request.head.repo.full_name == github.repository) &&
+                github.actor != 'dependabot[bot]' }}
+        run: |
+          set -euo pipefail
+          if [ "${TRUSTED_EVENT}" = "true" ]; then
+            test -n "${DCP_PULL_USERNAME}" \
+              || { echo "Missing DCP_PULL_USERNAME for trusted CI event"; exit 1; }
+            test -n "${DCP_PULL_TOKEN}" \
+              || { echo "Missing DCP_PULL_TOKEN for trusted CI event"; exit 1; }
+            echo "available=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "available=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Install UDS CLI ${{ env.UDS_VERSION }}
+        if: steps.dcp-credentials.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          # uds-cli ships the Linux binary as a RAW executable asset
+          # (uds-cli_vX.Y.Z_Linux_amd64) — NOT a .tar.gz. The old `curl | tar -xz`
+          # of a non-existent .tar.gz returned a 9-byte "Not Found" body and died
+          # with `gzip: stdin: not in gzip format`. Download the binary directly,
+          # follow redirects (-L), fail hard on HTTP errors (-f), and verify it is
+          # actually an ELF executable before trusting it.
+          URL="https://github.com/defenseunicorns/uds-cli/releases/download/v${UDS_VERSION}/uds-cli_v${UDS_VERSION}_Linux_amd64"
+          curl -fSL --retry 3 --retry-delay 5 "$URL" -o /usr/local/bin/uds
+          chmod +x /usr/local/bin/uds
+          file /usr/local/bin/uds | grep -q ELF \
+            || { echo "::error::UDS CLI download is not an ELF binary (got $(file /usr/local/bin/uds))"; exit 1; }
+          uds version
+        env:
+          UDS_VERSION: ${{ env.UDS_VERSION }}
+
+      - name: Log in to GHCR for the private DCP image
+        if: steps.dcp-credentials.outputs.available == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ secrets.DCP_PULL_USERNAME }}
+          password: ${{ secrets.DCP_PULL_TOKEN }}
+
+      - name: Pull and self-smoke the exact DCP image
+        if: steps.dcp-credentials.outputs.available == 'true'
+        env:
+          DCP_IMAGE: ghcr.io/szl-holdings/szl-defensive-control-plane@sha256:01f1fa2d3a4eb3cffb873f7393b64050df77f4383fa9d219163fa0be0bd6dce6
+        run: |
+          set -euo pipefail
+          docker pull "${DCP_IMAGE}"
+          EVENT_KEY=$(openssl rand -hex 32)
+          EVIDENCE_KEY=$(openssl rand -hex 32)
+          container=$(docker run -d --rm \
+            --name "dcp-ci-smoke-${GITHUB_RUN_ID}" \
+            --network none \
+            --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m \
+            -e DCP_EVENT_ROOT_KEY_HEX="${EVENT_KEY}" \
+            -e DCP_EVIDENCE_KEY_HEX="${EVIDENCE_KEY}" \
+            -e DCP_TRUSTED_HOSTS=localhost \
+            "${DCP_IMAGE}" \
+            serve --db /tmp/control-plane.sqlite3 --mode cluster-readonly \
+            --host 0.0.0.0 --port 8080)
+          unset EVENT_KEY EVIDENCE_KEY
+          trap 'docker rm -f "${container}" >/dev/null 2>&1 || true' EXIT
+          for attempt in $(seq 1 30); do
+            if docker exec -i "${container}" python - <<'PY'
+          import json
+          import urllib.request
+
+          for path in ("/livez", "/readyz", "/api/build-info", "/api/lanes"):
+              request = urllib.request.Request("http://127.0.0.1:8080" + path, headers={"Host": "localhost"})
+              with urllib.request.urlopen(request, timeout=2) as response:
+                  assert response.status == 200
+                  payload = json.load(response)
+                  if path == "/readyz":
+                      assert payload["productionReady"] is False
+                      assert payload["externalConnectors"] == "UNAVAILABLE"
+                  if path == "/api/build-info":
+                      assert payload["version"] == "0.4.0"
+                      assert payload["sourceRevision"] == "cbb7bddf0b584987830617e68725e36e9ed27434"
+                      assert payload["deploymentVerified"] is False
+                  if path == "/api/lanes":
+                      assert payload["productionOperational"] is False
+          PY
+            then
+              break
+            fi
+            test "${attempt}" -lt 30
+            sleep 1
+          done
+          docker rm -f "${container}" >/dev/null
+          trap - EXIT
+
+      - name: Record unavailable private-image proof
+        if: steps.dcp-credentials.outputs.available != 'true'
+        run: |
+          echo "::notice title=private DCP proof unavailable::No dedicated read-only DCP package credential"
+          echo "::notice::was available to this event. Immutable image pull, container self-smoke, and"
+          echo "::notice::full Zarf build are UNAVAILABLE here; public manifest, lint, receipt, Helm,"
+          echo "::notice::and cluster-structure gates continue. Forks never receive the credential."
+
+      # ─── Cluster-independent deploy-SHAPE proof ──────────────────────────────
+      # A real Zarf build vendors the private immutable DCP image, so this runs
+      # only with the dedicated read-only package credential. Its absence is
+      # reported as UNAVAILABLE rather than converted into a false green proof.
+      - name: Deploy-shape proof — build the fleet Zarf package
+        if: steps.dcp-credentials.outputs.available == 'true'
+        run: |
+          set -euo pipefail
+          uds zarf package create . --confirm --no-color --log-level warn \
+            --output /tmp/fleet-pkg
+          PKG=$(find /tmp/fleet-pkg -maxdepth 1 -type f \
+            -name 'zarf-package-szl-fleet-overlay-*.tar.zst' -print -quit)
+          test -n "$PKG" || { echo "::error::fleet Zarf package was not produced"; exit 1; }
+          echo "  ✅  built deployable artifact: $(basename "$PKG") ($(du -h "$PKG" | cut -f1))"
+          uds zarf package inspect definition "$PKG" >/dev/null \
+            && echo "  ✅  package definition inspects clean"
+
+      - name: Log out of the private registry session
+        if: always() && steps.dcp-credentials.outputs.available == 'true'
+        run: docker logout ghcr.io
+
+  # Preserve the existing required-check context for the combined admission gate.
+  k3d-smoke:
+    name: k3d Smoke — public structural cluster
+    runs-on: ubuntu-22.04
+    needs: [preflight, public-smoke, private-dcp-proof]
+    if: always()
+    timeout-minutes: 5
+    steps:
+      - name: Require all smoke jobs to succeed
+        env:
+          PREFLIGHT_RESULT: ${{ needs.preflight.result }}
+          PUBLIC_RESULT: ${{ needs.public-smoke.result }}
+          PRIVATE_RESULT: ${{ needs.private-dcp-proof.result }}
+        run: |
+          set -euo pipefail
+          for result in "${PREFLIGHT_RESULT}" "${PUBLIC_RESULT}" "${PRIVATE_RESULT}"; do
+            if [ "${result}" != "success" ]; then
+              echo "::error::A required smoke job did not succeed: ${result}"
+              exit 1
+            fi
+          done
+          echo "All required smoke jobs succeeded; unavailable fork private proof remains explicitly labeled."
 
   # ───────────────────────────────────────────────────────────────────────────
   # Job 3: manifest-lint — yaml lint on all config files
