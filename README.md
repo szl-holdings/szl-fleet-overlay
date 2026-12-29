@@ -95,6 +95,12 @@ cluster, storage, Zarf and UDS Core outcomes. A skipped or failed bootstrap stag
 public job. Forks retain the separate explicitly unavailable private-image policy; passing
 public checks does not prove private-image access or production readiness.
 
+Core OCI artifacts are Zarf packages. CI deploys the pinned `core-base` layer, then
+`core-identity-authorization`; the Makefile retains its full `core` package target.
+Both use `uds zarf package deploy`, without changing the pinned Core version or
+adding development/security overrides. Package availability and application configuration
+remain live prerequisites; valid command shape alone does not establish deployment success.
+
 ## Fleet Application Inventory
 
 | App / capability        | Namespace      | Port | SSO Client ID       | Peat Node |

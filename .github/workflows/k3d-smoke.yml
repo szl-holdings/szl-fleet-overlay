@@ -273,10 +273,13 @@ jobs:
         id: uds-core
         if: steps.zarf-init.outcome == 'success'
         run: |
-          uds deploy \
-            oci://ghcr.io/defenseunicorns/packages/uds/core:${{ env.UDS_CORE_TAG }} \
-            -p "base,identity-authorization" \
-            --confirm --log-level warn
+          # These are Zarf packages, not a UDS bundle. Install the intended
+          # slim layers in dependency order without expanding to full Core.
+          for layer in base identity-authorization; do
+            uds zarf package deploy \
+              "oci://ghcr.io/defenseunicorns/packages/uds/core-${layer}:${UDS_CORE_TAG}" \
+              --confirm --log-level warn
+          done
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success

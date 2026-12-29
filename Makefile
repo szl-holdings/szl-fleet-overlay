@@ -200,7 +200,7 @@ uds-core-deploy: ## Deploy UDS Core (Istio, Keycloak, MetalLB, monitoring)
 	@echo -e "$(YELLOW)--- uds-core deploy ---$(NC)"
 	@echo "  Deploying uds-core $(UDS_CORE_TAG) (this takes 5-8 min)..."
 	@export KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml && \
-	  uds deploy \
+	  uds zarf package deploy \
 	    oci://ghcr.io/defenseunicorns/packages/uds/core:$(UDS_CORE_TAG) \
 	    --confirm --log-level warn
 	@echo -e "  $(GREEN)✅  UDS Core ready$(NC)"
