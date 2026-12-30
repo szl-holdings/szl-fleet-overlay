@@ -71,6 +71,7 @@ print(os.environ["STORAGE_JSON"])
         self.assertEqual(gate["if"], "always()")
         self.assertFalse(gate.get("continue-on-error", False))
         self.assertEqual(gate["env"], {
+            "NETWORK_OUTCOME": "${{ steps.ci-network.outcome }}",
             "CLUSTER_OUTCOME": "${{ steps.create-cluster.outcome }}",
             "STORAGE_OUTCOME": "${{ steps.local-storage.outcome }}",
             "ZARF_OUTCOME": "${{ steps.zarf-init.outcome }}",
@@ -85,7 +86,8 @@ print(os.environ["STORAGE_JSON"])
                                  (("success", "failure", "skipped", "skipped"), False)]:
             with self.subTest(outcomes=outcomes):
                 result = subprocess.run(["bash", "-e", "-c", gate["run"]], cwd=ROOT,
-                    env={**os.environ, **dict(zip(gate["env"], outcomes))},
+                    env={**os.environ, "NETWORK_OUTCOME": "success",
+                         **dict(zip(("CLUSTER_OUTCOME", "STORAGE_OUTCOME", "ZARF_OUTCOME", "CORE_OUTCOME"), outcomes))},
                     capture_output=True, text=True, timeout=5)
                 self.assertEqual(result.returncode == 0, passes)
 

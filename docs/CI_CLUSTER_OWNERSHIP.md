@@ -30,7 +30,7 @@ The receipt is a local accidental-cross-target guard. It is not signed, does not
 reserve resources against a concurrent administrator and is not a security
 boundary against an actor who can alter the runner or Docker daemon.
 
-## Remaining bootstrap investigation
+## Bootstrap evidence and network prerequisites
 
 The previous smoke run passed storage readiness and Zarf initialization but
 timed out while installing the Core admin gateway. A ready gateway pod alone
@@ -39,10 +39,13 @@ bounded Service, EndpointSlice, Deployment and DaemonSet metadata alongside
 existing pod/storage/warning-event diagnostics. It does not read Secrets,
 ConfigMaps or pod logs.
 
-This change does not install MetalLB, configure SNI or change DNS. The hosted
-Service evidence must be examined before qualifying a network-topology repair.
-Core bootstrap and private GHCR proof remain required; neither a source test nor
-this ownership receipt certifies production readiness.
+The subsequent owned-cluster run confirmed the admin LoadBalancer's external IP
+remained pending while its pod, endpoint and deployment were ready. The scoped
+network prerequisites are documented in [CI_NETWORK_PREREQUISITES.md](CI_NETWORK_PREREQUISITES.md).
+They reuse these lifecycle guards and add Service metadata labels to diagnostics
+so pool selection can be checked against the actual upstream Service. Core
+bootstrap, TLS route acceptance and private GHCR proof remain required; neither
+a source test nor this ownership receipt certifies production readiness.
 
 ## Validation
 

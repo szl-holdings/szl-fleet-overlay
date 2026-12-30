@@ -193,6 +193,19 @@ jobs:
         run: |
           printf 'KUBECONFIG=%s/%s.yaml\n' "$RUNNER_TEMP" "$CLUSTER_NAME" >> "$GITHUB_ENV"
 
+      - name: Install verified CI Python dependency
+        timeout-minutes: 3
+        run: |
+          dependency_path="$RUNNER_TEMP/$CLUSTER_NAME.python"
+          mkdir -m 700 "$dependency_path"
+          python3 -m pip --isolated --disable-pip-version-check install \
+            --require-hashes --only-binary=:all: --no-deps --no-compile \
+            --target "$dependency_path" -r scripts/requirements-ci-network.txt
+          PYTHONPATH="$dependency_path" python3 -c \
+            'import pathlib, sys, yaml; assert yaml.__version__ == "6.0.3"; assert pathlib.Path(yaml.__file__).resolve().is_relative_to(pathlib.Path(sys.argv[1]).resolve())' \
+            "$dependency_path"
+          printf 'PYTHONPATH=%s\n' "$dependency_path" >> "$GITHUB_ENV"
+
       - name: System info
         run: |
           echo "=== Host ==="
@@ -239,9 +252,18 @@ jobs:
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         run: python3 scripts/ci_cluster.py create
 
+      - name: Install owned CI network prerequisites
+        id: ci-network
+        if: steps.create-cluster.outcome == 'success'
+        continue-on-error: true  # raw network outcome remains required by the final gate
+        timeout-minutes: 10
+        run: python3 scripts/ci_network.py install
+        env:
+          KUBECONFIG: ${{ env.KUBECONFIG }}
+
       - name: Verify local storage prerequisites
         id: local-storage
-        if: steps.create-cluster.outcome == 'success'
+        if: steps.ci-network.outcome == 'success'
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         timeout-minutes: 3
         run: |
@@ -275,12 +297,13 @@ jobs:
               "oci://ghcr.io/defenseunicorns/packages/uds/core-${layer}:${UDS_CORE_TAG}" \
               --confirm --log-level warn
           done
+          python3 scripts/ci_network.py verify
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
 
       - name: Capture bootstrap failure diagnostics
-        if: always() && steps.create-cluster.outcome == 'success' && (steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success')
+        if: always() && steps.create-cluster.outcome == 'success' && (steps.ci-network.outcome != 'success' || steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success')
         timeout-minutes: 3
         run: |
           python3 scripts/ci_cluster.py guard
@@ -289,7 +312,7 @@ jobs:
           kubectl --request-timeout=10s get storageclass || true
           kubectl --request-timeout=10s get pvc -A || true
           kubectl --request-timeout=10s get pods -A -o wide || true
-          kubectl --request-timeout=10s get services -A -o wide || true
+          kubectl --request-timeout=10s get services -A -o wide --show-labels || true
           kubectl --request-timeout=10s get endpointslices.discovery.k8s.io -A -o wide || true
           kubectl --request-timeout=10s get deployments,daemonsets -A -o wide || true
           kubectl --request-timeout=10s get events -A --field-selector type=Warning --sort-by=.metadata.creationTimestamp | tail -80 || true
@@ -412,11 +435,14 @@ jobs:
       - name: Require verified in-cluster bootstrap
         if: always()
         env:
+          NETWORK_OUTCOME: ${{ steps.ci-network.outcome }}
           CLUSTER_OUTCOME: ${{ steps.create-cluster.outcome }}
           STORAGE_OUTCOME: ${{ steps.local-storage.outcome }}
           ZARF_OUTCOME: ${{ steps.zarf-init.outcome }}
           CORE_OUTCOME: ${{ steps.uds-core.outcome }}
         run: |
+          test "${NETWORK_OUTCOME}" = success \
+            || { echo "::error::CI network prerequisites were not verified"; exit 1; }
           python3 scripts/check_bootstrap_outcomes.py \
             "${CLUSTER_OUTCOME}" "${STORAGE_OUTCOME}" "${ZARF_OUTCOME}" "${CORE_OUTCOME}"
 

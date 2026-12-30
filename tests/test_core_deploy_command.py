@@ -31,7 +31,7 @@ if os.environ.get("FAIL_LAYER") and os.environ["FAIL_LAYER"] in sys.argv[4]:
         # These command-order tests isolate Core deployment; ownership failures
         # are exercised by test_ci_cluster against the real guard implementation.
         guard = directory / "python3"
-        guard.write_text("#!/bin/sh\n[ \"$*\" = \"scripts/ci_cluster.py guard\" ]\n")
+        guard.write_text("#!/bin/sh\n[ \"$*\" = \"scripts/ci_cluster.py guard\" ] || [ \"$*\" = \"scripts/ci_network.py verify\" ]\n")
         guard.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
                     "UDS_CALLS": str(self.log), "UDS_CORE_TAG": "1.5.0-upstream", "FAIL_LAYER": ""}
