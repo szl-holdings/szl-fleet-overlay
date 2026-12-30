@@ -5,7 +5,8 @@ ServiceEntry modes. Its validating webhook rejects either mode when combined
 with `remoteNamespace` or `remoteSelector`. Namespaced Kubernetes destinations
 instead use the transport protocols `TCP` or `UDP`.
 
-The five Fleet Packages and shared Helm helper retain the declared Keycloak
+The five application Packages in each documented static family
+(`configs/packages/` and `uds-packages/`) and the shared Helm helper retain the declared Keycloak
 namespace, pod label selector and port 8443, but declare TCP for that L4 rule.
 This is an admission compatibility correction. It does not disable application
 TLS, add remote hosts/CIDRs, remove selectors, broaden namespaces or prove that
@@ -32,8 +33,10 @@ trust, authorization and credential flow with real workloads. No application
 connectivity, browser login or production readiness is claimed here.
 
 The existing regression suite checks every named-destination rule and the exact
-preserved Keycloak selector/port in all six static Packages and actual Helm
-default/dev/staging/prod/custom-domain output. This complements the full upstream
+preserved Keycloak selector/port in all 12 static Packages and actual Helm
+default/dev/staging/prod/custom-domain output (42 Package objects). The manual
+family's additional Peat gRPC rule and annotations remain intact. The two design
+examples use the same admitted transport contract. This complements the full upstream
 schema check: webhook semantic constraints are stricter than JSON Schema alone.
 
 Pinned Core commit: `ab4d223e98de265643110d5703d326f41275fccf`.

@@ -302,8 +302,26 @@ jobs:
           KUBECONFIG: ${{ env.KUBECONFIG }}
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
 
+      - name: Install and verify owned CI metrics prerequisites
+        id: ci-metrics
+        if: steps.uds-core.outcome == 'success'
+        continue-on-error: true  # raw metrics outcome remains required by the final gate
+        timeout-minutes: 8
+        run: |
+          python3 scripts/ci_metrics.py install
+          # Allow bounded metrics sampling and HPA reconciliation after initial readiness.
+          for attempt in $(seq 1 12); do
+            if python3 scripts/ci_metrics.py verify; then
+              break
+            fi
+            test "${attempt}" -lt 12
+            sleep 10
+          done
+        env:
+          KUBECONFIG: ${{ env.KUBECONFIG }}
+
       - name: Capture bootstrap failure diagnostics
-        if: always() && steps.create-cluster.outcome == 'success' && (steps.ci-network.outcome != 'success' || steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success')
+        if: always() && steps.create-cluster.outcome == 'success' && (steps.ci-network.outcome != 'success' || steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success' || steps.ci-metrics.outcome != 'success')
         timeout-minutes: 3
         run: |
           python3 scripts/ci_cluster.py guard
@@ -320,7 +338,7 @@ jobs:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
       - name: Apply SZL namespaces
-        if: steps.uds-core.outcome == 'success'
+        if: steps.ci-metrics.outcome == 'success'
         run: |
           python3 scripts/ci_cluster.py guard
           kubectl apply -f configs/namespaces.yaml
@@ -329,7 +347,7 @@ jobs:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
       - name: Apply Package CRs
-        if: steps.uds-core.outcome == 'success'
+        if: steps.ci-metrics.outcome == 'success'
         run: |
           python3 scripts/ci_cluster.py guard
           for app in a11oy sentra amaru rosie killinchu defensive-control-plane; do
@@ -341,7 +359,7 @@ jobs:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
       - name: Apply peat mesh nodes
-        if: steps.uds-core.outcome == 'success'
+        if: steps.ci-metrics.outcome == 'success'
         run: |
           python3 scripts/ci_cluster.py guard
           kubectl apply -f configs/peat/ 2>/dev/null || echo "peat CRD not yet installed"
@@ -398,7 +416,7 @@ jobs:
           test "$(sha256sum receipts/demo-receipts-summary.md | awk '{print $1}')" = "${before_summary}"
 
       - name: Validate Package CR namespaces exist
-        if: steps.uds-core.outcome == 'success'
+        if: steps.ci-metrics.outcome == 'success'
         run: |
           python3 scripts/ci_cluster.py guard
           for ns in szl-a11oy szl-sentra szl-amaru szl-rosie szl-killinchu szl-defensive-control-plane; do
@@ -435,12 +453,15 @@ jobs:
       - name: Require verified in-cluster bootstrap
         if: always()
         env:
+          METRICS_OUTCOME: ${{ steps.ci-metrics.outcome }}
           NETWORK_OUTCOME: ${{ steps.ci-network.outcome }}
           CLUSTER_OUTCOME: ${{ steps.create-cluster.outcome }}
           STORAGE_OUTCOME: ${{ steps.local-storage.outcome }}
           ZARF_OUTCOME: ${{ steps.zarf-init.outcome }}
           CORE_OUTCOME: ${{ steps.uds-core.outcome }}
         run: |
+          test "${METRICS_OUTCOME}" = success \
+            || { echo "::error::CI metrics prerequisites were not verified"; exit 1; }
           test "${NETWORK_OUTCOME}" = success \
             || { echo "::error::CI network prerequisites were not verified"; exit 1; }
           python3 scripts/check_bootstrap_outcomes.py \

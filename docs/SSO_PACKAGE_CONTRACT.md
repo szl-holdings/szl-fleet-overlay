@@ -12,8 +12,15 @@ type. The Fleet templates retain the intended `OIDC_CLIENT_ID`,
 `OIDC_CLIENT_SECRET` and `OIDC_ISSUER` keys, existing Secret names and client IDs.
 The issuer follows the Helm environment's domain; static manifests use `uds.dev`.
 
-The regression suite checks all six static Package objects and real Helm output
-for default, dev, staging, prod and a custom domain. The Defensive Control Plane
+The regression suite checks both documented static families, `configs/packages/`
+and `uds-packages/` (six Package objects each), and real Helm output for default,
+dev, staging, prod and a custom domain: 12 app static objects and 42 app variants,
+including 35 SSO clients. A YAML-parsed repository inventory requires every static
+Package path to belong to those app families or the exact separately validated
+`configs/ci/metrics-policy.yaml` path. The dedicated metrics tests cover that
+additional Package and PeerAuthentication contract. Unknown Package paths and
+invalid static YAML fail the inventory check. The two design-document examples also retain
+the same mapping and substitution contract. The Defensive Control Plane
 Package remains without an SSO client. The CI test job explicitly installs Helm
 3.19.2 before these checks. To run locally, provide Helm on `PATH` (or set
 `HELM_BIN` to its path), Python 3.10+ and PyYAML, then run:

@@ -92,6 +92,11 @@ szl-fleet-overlay/
 
 ### 4.1 Generic Package CR Template
 
+The Keycloak selector/port below is retained for admission compatibility; its
+8443 destination and the HTTPS issuer route remain unqualified. See
+[the network contract](docs/PACKAGE_NETWORK_CONTRACT.md) before treating this
+example as application connectivity evidence.
+
 ```yaml
 # configs/packages/package-<app>.yaml
 apiVersion: uds.dev/v1alpha1
@@ -121,7 +126,7 @@ spec:
         remoteSelector:
           app.kubernetes.io/name: keycloak
         port: 8443
-        remoteProtocol: TLS
+        remoteProtocol: TCP
       # Egress to peat-mesh for CRDT sync
       - direction: Egress
         description: "Peat mesh QUIC sync"
@@ -150,9 +155,9 @@ spec:
           - /szl-operators
       secretConfig:
         name: szl-<app>-oidc-secret
-        template: |
-          OIDC_CLIENT_ID: "{{ .clientId }}"
-          OIDC_CLIENT_SECRET: "{{ .secret }}"
+        template:
+          OIDC_CLIENT_ID: "clientField(clientId)"
+          OIDC_CLIENT_SECRET: "clientField(secret)"
           OIDC_ISSUER: "https://sso.uds.dev/realms/uds"
   monitor:
     - description: "szl-<app> metrics"
@@ -436,7 +441,7 @@ spec:
         remoteSelector:
           app.kubernetes.io/name: keycloak
         port: 8443
-        remoteProtocol: TLS
+        remoteProtocol: TCP
       {{- if .app.peatEnabled }}
       - direction: Egress
         description: "Peat mesh QUIC"
@@ -465,9 +470,9 @@ spec:
           - {{ .global.ssoGroup }}
       secretConfig:
         name: szl-{{ .name }}-oidc-secret
-        template: |
-          OIDC_CLIENT_ID: "{{ "{{" }} .clientId {{ "}}" }}"
-          OIDC_CLIENT_SECRET: "{{ "{{" }} .secret {{ "}}" }}"
+        template:
+          OIDC_CLIENT_ID: "clientField(clientId)"
+          OIDC_CLIENT_SECRET: "clientField(secret)"
           OIDC_ISSUER: "https://sso.{{ .global.domain }}/realms/uds"
   monitor:
     - description: "szl-{{ .name }} metrics"
