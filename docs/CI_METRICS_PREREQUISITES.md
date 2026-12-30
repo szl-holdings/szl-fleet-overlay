@@ -14,7 +14,8 @@ private-image and aggregate gates remain applicable and unchanged. DCO-signed co
 merge review remain required. Immutable artifact provenance is
 recorded in `CI_METRICS_PROVENANCE.json`; digests prove byte identity, not an upstream
 signature or maintainer approval. Official image index and child-manifest bytes
-were checked; layers were not downloaded during source qualification.
+were checked. The subsequent Zarf integration qualification also downloaded the
+declared image into a locally built, unsigned package; see `CI_METRICS_ZARF.md`.
 
 Both TLS boundaries are configured before installation. The chart generates a
 two-day serving certificate with its Service DNS identities and uses that public
@@ -58,7 +59,8 @@ Hosted installation, CA/SAN compatibility, Package readiness, endpoint readback 
 HPA acceptance remain required. A successful smoke is not a scaling/load test,
 production certificate rotation plan, application login proof or production readiness.
 No TLS private keys or Secret data are written into evidence; chart rendering is
-captured in memory and runtime Secret inspection requests only the UID.
+captured in memory and runtime Secret inspection requests only the UID or a fixed metadata/type projection;
+no credential bodies are requested.
 
 ## Upstream source and notices
 

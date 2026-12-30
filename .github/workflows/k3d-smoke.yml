@@ -183,7 +183,7 @@ jobs:
     name: Public structural cluster
     runs-on: ubuntu-22.04
     needs: preflight
-    timeout-minutes: 45
+    timeout-minutes: 75
 
     steps:
       - name: Checkout
@@ -306,15 +306,15 @@ jobs:
         id: ci-metrics
         if: steps.uds-core.outcome == 'success'
         continue-on-error: true  # raw metrics outcome remains required by the final gate
-        timeout-minutes: 8
+        timeout-minutes: 25
         run: |
-          python3 scripts/ci_metrics.py install
+          timeout --signal=TERM --kill-after=5s 900s python3 scripts/ci_metrics.py install
           # Allow bounded metrics sampling and HPA reconciliation after initial readiness.
-          for attempt in $(seq 1 12); do
-            if python3 scripts/ci_metrics.py verify; then
+          for attempt in $(seq 1 4); do
+            if timeout --signal=TERM --kill-after=5s 90s python3 scripts/ci_metrics.py verify; then
               break
             fi
-            test "${attempt}" -lt 12
+            test "${attempt}" -lt 4
             sleep 10
           done
         env:
@@ -346,23 +346,23 @@ jobs:
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
-      - name: Apply Package CRs
+      - name: Create and require current Fleet Package reconciliation
+        id: fleet-packages
         if: steps.ci-metrics.outcome == 'success'
+        timeout-minutes: 7
         run: |
-          python3 scripts/ci_cluster.py guard
-          for app in a11oy sentra amaru rosie killinchu defensive-control-plane; do
-            kubectl apply -f configs/packages/package-${app}.yaml \
-              -n szl-${app}
-          done
-          kubectl get packages -A 2>/dev/null || echo "UDS Package CRD not yet installed (UDS Core slim may skip)"
+          set -euo pipefail
+          python3 scripts/ci_packages.py packages | tee -a "${GITHUB_STEP_SUMMARY}"
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
-      - name: Apply peat mesh nodes
-        if: steps.ci-metrics.outcome == 'success'
+      - name: Classify optional Peat admission without claiming mesh readiness
+        id: peat-structural
+        if: steps.ci-metrics.outcome == 'success' && steps.fleet-packages.outcome == 'success'
+        timeout-minutes: 7
         run: |
-          python3 scripts/ci_cluster.py guard
-          kubectl apply -f configs/peat/ 2>/dev/null || echo "peat CRD not yet installed"
+          set -euo pipefail
+          python3 scripts/ci_packages.py peat | tee -a "${GITHUB_STEP_SUMMARY}"
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
@@ -453,6 +453,8 @@ jobs:
       - name: Require verified in-cluster bootstrap
         if: always()
         env:
+          PACKAGES_OUTCOME: ${{ steps.fleet-packages.outcome }}
+          PEAT_OUTCOME: ${{ steps.peat-structural.outcome }}
           METRICS_OUTCOME: ${{ steps.ci-metrics.outcome }}
           NETWORK_OUTCOME: ${{ steps.ci-network.outcome }}
           CLUSTER_OUTCOME: ${{ steps.create-cluster.outcome }}
@@ -460,6 +462,10 @@ jobs:
           ZARF_OUTCOME: ${{ steps.zarf-init.outcome }}
           CORE_OUTCOME: ${{ steps.uds-core.outcome }}
         run: |
+          test "${PACKAGES_OUTCOME}" = success \
+            || { echo "::error::Fleet Package convergence was not verified"; exit 1; }
+          test "${PEAT_OUTCOME}" = success \
+            || { echo "::error::Optional Peat admission classification failed; mesh remains unqualified"; exit 1; }
           test "${METRICS_OUTCOME}" = success \
             || { echo "::error::CI metrics prerequisites were not verified"; exit 1; }
           test "${NETWORK_OUTCOME}" = success \

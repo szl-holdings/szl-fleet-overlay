@@ -1,0 +1,5 @@
+# Exact historical false positive: public Git blob identifier in Core provenance.
+# The value was independently recomputed from this pinned PeerAuthentication file:
+# https://github.com/defenseunicorns/uds-core/blob/ab4d223e98de265643110d5703d326f41275fccf/src/metrics-server/chart/templates/peerauthentication/metrics-api.yaml
+# This commit-specific fingerprint does not exclude future findings in the file.
+c3561f032b5a3ffe9ec936e8c44eb36df7cd77d7:docs/CI_METRICS_PROVENANCE.json:generic-api-key:38

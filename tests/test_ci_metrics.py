@@ -281,29 +281,35 @@ class MetricsReadbackTests(unittest.TestCase):
                 "chart_sha256": metrics.CHART_SHA, "image": metrics.IMAGE,
                 "values_sha256": metrics.ownership.digest(metrics.VALUES.read_bytes()),
                 "policy_sha256": metrics.ownership.digest(metrics.POLICY.read_bytes()),
-                "ca_sha256": metrics.ownership.digest(cert)}))
+                "ca_sha256": metrics.ownership.digest(cert), "image_preparation": {"fixture": True}}))
             def get(resource):
                 return {"metadata": {"uid": resource["kind"] + resource["metadata"]["name"], "generation": 1},
-                        "spec": resource.get("spec", {}), "status": {"phase": "Ready", "observedGeneration": 1}}
+                        "spec": resource.get("spec", {}), "status": {"phase": "Ready", "observedGeneration": 1,
+                            "conditions": conditions}}
             api = {"metadata": {"name": metrics.API}, "spec": {"group": "metrics.k8s.io", "version": "v1beta1",
                 "service": {"name": metrics.RELEASE, "namespace": metrics.NAMESPACE, "port": 443},
                 "caBundle": base64.b64encode(cert).decode()}, "status": {"conditions": [{"type": "Available", "status": "True"}]}}
             node = {**self.metric, "metadata": {"name": f"k3d-{NAME}-server-0"}, "usage": {"cpu": "0", "memory": "0"}}
-            for elapsed, passes in ((10, True), (91, False)):
-                with self.subTest(elapsed=elapsed), \
+            valid = [{"type": "Ready", "status": "True"}]
+            for elapsed, passes, conditions in ((10, True, valid), (91, False, valid),
+                    (10, False, []), (10, False, [{"type": "Ready", "status": "False"}]),
+                    (10, False, valid + [{"type": "Ready", "status": "False"}])):
+                with self.subTest(elapsed=elapsed, conditions=conditions), \
                      patch.object(metrics.ownership, "config", return_value=(NAME, folder / "config", folder / "receipt")), \
                      patch.object(metrics.ownership, "guard", return_value={"network_id": "network"}), \
                      patch.object(metrics, "get", side_effect=get), \
                      patch.object(metrics, "kubectl", side_effect=[json.dumps(api), "{}", json.dumps(node)]), \
                      patch.object(metrics, "verify_certificate"), patch.object(metrics, "validate_deployment"), \
                      patch.object(metrics, "verify_service"), patch.object(metrics, "verify_kubelet"), \
+                     patch.object(metrics.imageprep, "verify", return_value="fixture-runtime-image"), \
                      patch.object(metrics, "verify_gateway", return_value=[self.metric]), \
                      patch.object(metrics, "utcnow", side_effect=[self.now, self.now+timedelta(seconds=elapsed)]), \
                      patch("builtins.print"):
                     if passes:
                         metrics.verify()
                     else:
-                        with self.assertRaisesRegex(metrics.ownership.OwnershipError, "stale"):
+                        reason = "stale" if elapsed == 91 else "Metrics Package"
+                        with self.assertRaisesRegex(metrics.ownership.OwnershipError, reason):
                             metrics.verify()
 
 

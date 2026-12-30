@@ -33,6 +33,11 @@ class LiveServiceTrust(unittest.TestCase):
         self.pod = {"metadata": {**template["metadata"], "name": "metrics-server-test", "uid": "pod-uid",
                     "namespace": metrics.NAMESPACE}, "spec": template["spec"],
                     "status": {"podIP": "10.42.0.8", "conditions": [{"type": "Ready", "status": "True"}]}}
+        self.runtime_image = "127.0.0.1:31999/metrics-server/metrics-server@" + metrics.IMAGE.split("@")[1]
+        self.pod["metadata"].setdefault("labels", {})["zarf-agent"] = "patched"
+        self.pod["metadata"].setdefault("annotations", {})["zarf.dev/original-image-metrics-server"] = metrics.IMAGE
+        self.pod["spec"]["containers"][0]["image"] = self.runtime_image
+        self.pod["spec"]["imagePullSecrets"] = [{"name": "private-registry"}]
         self.pod["spec"]["volumes"].append({"name": "kube-api-access-test", "projected": {"defaultMode": 420,
             "sources": [{"serviceAccountToken": {"expirationSeconds": 3607, "path": "token"}},
                         {"configMap": {"name": "kube-root-ca.crt", "items": [{"key": "ca.crt", "path": "ca.crt"}]}},
@@ -64,7 +69,7 @@ class LiveServiceTrust(unittest.TestCase):
 
     def check(self):
         with patch.object(metrics, "kubectl", side_effect=self.read):
-            metrics.verify_service()
+            metrics.verify_service(self.runtime_image)
 
     def rejected(self):
         with self.assertRaises((metrics.ownership.OwnershipError, KeyError, ValueError, TypeError)):

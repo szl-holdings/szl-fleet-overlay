@@ -26,6 +26,7 @@ import yaml
 
 import ci_cluster as ownership
 import ci_network as network
+import ci_metrics_zarf as imageprep
 
 ROOT = Path(__file__).resolve().parents[1]
 VALUES = ROOT / "configs/ci/metrics-values.yaml"
@@ -69,11 +70,11 @@ def validate_api(api: dict) -> bytes:
     return cert
 
 
-def validate_deployment(deployment: dict) -> None:
+def validate_deployment(deployment: dict, expected_image: str = IMAGE) -> None:
     pod = deployment["spec"]["template"]["spec"]
     require(not pod.get("initContainers") and len(pod["containers"]) == 1, "Unexpected metrics workload")
     container = pod["containers"][0]
-    require(container["name"] == RELEASE and container["image"] == IMAGE, "Metrics image differs from pin")
+    require(container["name"] == RELEASE and container["image"] == expected_image, "Metrics image differs from pin")
     require(not container.get("command"), "Metrics command override")
     args = container["args"]
     required = {"--secure-port=10250", "--tls-cert-file=/tmp/tls-certs/tls.crt",
@@ -168,8 +169,16 @@ def install() -> None:
     network.absent([namespace, *resources, *policies])
     require(json.loads(run(str(helm), "list", "--all", "--namespace", NAMESPACE, "-o", "json")) == [],
             "Existing metrics Helm release")
+    imageprep.preflight(helm)
+    built = imageprep.build(directory)
+    # Package creation is local and can take time; repeat the entire collision
+    # preflight immediately before creating the new namespace.
+    network.absent([namespace, *resources, *policies])
+    imageprep.preflight(helm)
     # All collision, dependency, render and TLS checks precede any cluster write.
     kubectl("create", "namespace", NAMESPACE, mutate=True)
+    namespace_uid = json.loads(kubectl("get", "namespace", NAMESPACE, "-o", "json"))["metadata"]["uid"]
+    prepared_image = imageprep.prepare(built, helm, namespace_uid)
     kubectl("create", "-f", str(POLICY), mutate=True)
     ownership.guard()
     run(str(helm), "install", RELEASE, str(chart), *options, "--wait", "--timeout", "180s", timeout=210)
@@ -186,7 +195,8 @@ def install() -> None:
     ownership.exclusive_json(directory / "installed.json", {
         "network_id": recorded["network_id"], "resources": inventory,
         "chart_sha256": CHART_SHA, "image": IMAGE, "values_sha256": ownership.digest(VALUES.read_bytes()),
-        "policy_sha256": ownership.digest(POLICY.read_bytes()), "ca_sha256": ownership.digest(cert)})
+        "policy_sha256": ownership.digest(POLICY.read_bytes()), "ca_sha256": ownership.digest(cert),
+        "image_preparation": prepared_image})
     print("Owned CI metrics prerequisite installed; authenticated live readback remains required")
 
 
@@ -230,7 +240,7 @@ def verify_kubelet(name: str) -> None:
                 "Kubelet CA/IP SAN TLS handshake failed")
 
 
-def verify_service() -> None:
+def verify_service(runtime_image: str) -> None:
     service = json.loads(kubectl("get", "service", RELEASE, "-n", NAMESPACE, "-o", "json"))
     selector = {"app.kubernetes.io/name": RELEASE, "app.kubernetes.io/instance": RELEASE}
     require(service["spec"]["type"] == "ClusterIP" and service["spec"]["selector"] == selector
@@ -245,10 +255,14 @@ def verify_service() -> None:
     expected = {}
     for pod in ready:
         spec = pod["spec"]
-        validate_deployment({"spec": {"template": {"spec": spec}}})
+        validate_deployment({"spec": {"template": {"spec": spec}}}, expected_image=runtime_image)
         require(spec["serviceAccountName"] == RELEASE and len(spec["containers"]) == 1,
                 "Metrics Pod identity differs")
-        require(spec["containers"][0]["image"] == IMAGE, "Metrics Pod image differs")
+        require(spec["containers"][0]["image"] == runtime_image
+                and pod["metadata"].get("labels", {}).get("zarf-agent") == "patched"
+                and pod["metadata"].get("annotations", {}).get("zarf.dev/original-image-metrics-server") == IMAGE
+                and spec.get("imagePullSecrets") == [{"name": "private-registry"}],
+                "Metrics Pod Zarf image provenance differs")
         mounts = [mount for mount in spec["containers"][0]["volumeMounts"]
                   if mount["mountPath"] == "/var/run/secrets/kubernetes.io/serviceaccount"]
         require(len(mounts) == 1 and mounts[0].get("readOnly") is True
@@ -359,6 +373,7 @@ def verify() -> None:
     require(installed["network_id"] == recorded["network_id"] and installed["chart_sha256"] == CHART_SHA
             and installed["image"] == IMAGE and installed["values_sha256"] == ownership.digest(VALUES.read_bytes())
             and installed["policy_sha256"] == ownership.digest(POLICY.read_bytes()), "Metrics receipt/source changed")
+    runtime_image = imageprep.verify(installed["image_preparation"])
     for resource in installed["resources"]:
         require(get(resource)["metadata"]["uid"] == resource["metadata"]["uid"], "Installed metrics object replaced")
     expected = INVENTORY | {("Namespace", "", NAMESPACE), ("Package", NAMESPACE, RELEASE),
@@ -371,7 +386,9 @@ def verify() -> None:
         require(current["spec"] == policy["spec"], "Installed metrics policy changed")
         if policy["kind"] == "Package":
             require(current.get("status", {}).get("phase") == "Ready"
-                    and current["status"].get("observedGeneration") == current["metadata"]["generation"],
+                    and type(current["status"].get("observedGeneration")) is int
+                    and current["status"]["observedGeneration"] == current["metadata"]["generation"]
+                    and true_condition(current, "Ready"),
                     "Metrics Package has not reconciled its current generation")
     api = json.loads(kubectl("get", "apiservice", API, "-o", "json"))
     cert = validate_api(api)
@@ -379,7 +396,7 @@ def verify() -> None:
             "Metrics API trust changed or API unavailable")
     verify_certificate(cert)
     validate_deployment(json.loads(kubectl("get", "deployment", RELEASE, "-n", NAMESPACE, "-o", "json")))
-    verify_service()
+    verify_service(runtime_image)
     verify_kubelet(name)
     node_name = f"k3d-{name}-server-0"
     node = json.loads(kubectl("get", "--raw", f"/apis/metrics.k8s.io/v1beta1/nodes/{node_name}"))
