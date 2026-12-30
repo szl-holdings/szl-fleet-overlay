@@ -20,9 +20,23 @@ class SsoPackageContractTests(unittest.TestCase):
         for package in packages:
             name = package["metadata"]["name"]
             with self.subTest(package=name):
+                rules = package["spec"]["network"]["allow"]
+                for rule in rules:
+                    if "remoteNamespace" in rule or "remoteSelector" in rule:
+                        self.assertTrue({"remoteGenerated", "remoteCidr", "remoteHost"}.isdisjoint(rule))
+                        self.assertIn(rule.get("remoteProtocol", "TCP"), ("TCP", "UDP"))
                 if name == "szl-defensive-control-plane":
                     self.assertNotIn("sso", package["spec"])
                     continue
+                keycloak = [rule for rule in rules if rule.get("remoteNamespace") == "keycloak"]
+                # Preserve the declared destination while correcting admission semantics.
+                # Port 8443 connectivity is explicitly unqualified; see the contract doc.
+                self.assertEqual(keycloak, [{
+                    "direction": "Egress", "description": "Keycloak OIDC token endpoint",
+                    "remoteNamespace": "keycloak",
+                    "remoteSelector": {"app.kubernetes.io/name": "keycloak"},
+                    "port": 8443, "remoteProtocol": "TCP",
+                }])
                 self.assertEqual(len(package["spec"]["sso"]), 1)
                 client = package["spec"]["sso"][0]
                 self.assertEqual(client["clientId"], f"uds-{name}")

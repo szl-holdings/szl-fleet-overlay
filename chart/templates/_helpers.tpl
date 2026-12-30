@@ -61,7 +61,7 @@ spec:
         remoteSelector:
           app.kubernetes.io/name: keycloak
         port: 8443
-        remoteProtocol: TLS
+        remoteProtocol: TCP
       {{- if .app.peatEnabled }}
       - direction: Egress
         description: "Peat mesh QUIC CRDT sync"
