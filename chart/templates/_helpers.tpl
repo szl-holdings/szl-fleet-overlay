@@ -97,9 +97,9 @@ spec:
           - {{ .global.ssoGroup }}
       secretConfig:
         name: szl-{{ .name }}-oidc-secret
-        template: |
-          OIDC_CLIENT_ID: "{{"{{"}} .clientId {{"}}"}}"
-          OIDC_CLIENT_SECRET: "{{"{{"}} .secret {{"}}"}}"
+        template:
+          OIDC_CLIENT_ID: "clientField(clientId)"
+          OIDC_CLIENT_SECRET: "clientField(secret)"
           OIDC_ISSUER: "https://sso.{{ .global.domain }}/realms/uds"
   monitor:
     - description: {{ printf "szl-%s Prometheus metrics" .name | quote }}
