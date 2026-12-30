@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -18,8 +19,7 @@ class CoreDeployCommandTests(unittest.TestCase):
         directory = Path(self.tmp.name)
         self.log = directory / "calls"
         fake = directory / "uds"
-        fake.write_text('''#!/usr/bin/env python3
-import json, os, sys
+        fake.write_text(f'#!{sys.executable}\n' + '''import json, os, sys
 with open(os.environ["UDS_CALLS"], "a") as log:
     log.write(json.dumps(sys.argv[1:]) + "\\n")
 if sys.argv[1:4] != ["zarf", "package", "deploy"]:
@@ -28,6 +28,11 @@ if os.environ.get("FAIL_LAYER") and os.environ["FAIL_LAYER"] in sys.argv[4]:
     sys.exit(17)
 ''')
         fake.chmod(0o755)
+        # These command-order tests isolate Core deployment; ownership failures
+        # are exercised by test_ci_cluster against the real guard implementation.
+        guard = directory / "python3"
+        guard.write_text("#!/bin/sh\n[ \"$*\" = \"scripts/ci_cluster.py guard\" ]\n")
+        guard.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{directory}:{os.environ['PATH']}",
                     "UDS_CALLS": str(self.log), "UDS_CORE_TAG": "1.5.0-upstream", "FAIL_LAYER": ""}
 

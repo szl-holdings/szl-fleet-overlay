@@ -56,7 +56,8 @@ print(os.environ["STORAGE_JSON"])
         steps = workflow["jobs"]["public-smoke"]["steps"]
         by_id = {step["id"]: step for step in steps if "id" in step}
         self.assertNotIn("--disable=local-storage", by_id["create-cluster"]["run"])
-        self.assertEqual(by_id["local-storage"]["run"], "bash scripts/check-local-storage.sh")
+        self.assertEqual(by_id["local-storage"]["run"].splitlines(), [
+            "python3 scripts/ci_cluster.py guard", "bash scripts/check-local-storage.sh"])
         self.assertEqual(by_id["zarf-init"]["if"], "steps.local-storage.outcome == 'success'")
         makefile = (ROOT / "Makefile").read_text()
         self.assertNotIn("--disable=local-storage", makefile)

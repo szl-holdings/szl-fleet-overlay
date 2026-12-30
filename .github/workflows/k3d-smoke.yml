@@ -58,8 +58,7 @@ env:
   # explicit final bootstrap gate requires cluster, storage, Zarf and Core success.
   # The full package build additionally requires the private-image credential.
   UDS_CORE_TAG:    1.5.0-upstream
-  CLUSTER_NAME:    szl-smoke
-  KUBECONFIG:      /tmp/szl-smoke-kubeconfig.yaml
+  CLUSTER_NAME:    szl-smoke-${{ github.run_id }}-${{ github.run_attempt }}
   DOCTRINE_PIN:    "749/14/163"
   DOCTRINE_COMMIT: "c7c0ba17"
 
@@ -190,6 +189,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
+      - name: Set isolated cluster state path
+        run: |
+          printf 'KUBECONFIG=%s/%s.yaml\n' "$RUNNER_TEMP" "$CLUSTER_NAME" >> "$GITHUB_ENV"
+
       - name: System info
         run: |
           echo "=== Host ==="
@@ -234,26 +237,16 @@ jobs:
       - name: Create k3d cluster
         id: create-cluster
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
-        run: |
-          k3d cluster create ${{ env.CLUSTER_NAME }} \
-            -p "80:80@server:*" \
-            -p "443:443@server:*" \
-            --api-port 6550 \
-            --runtime-ulimit nofile="1048576:1048576" \
-            --k3s-arg "--disable=traefik@server:*" \
-            --k3s-arg "--disable=metrics-server@server:*" \
-            --k3s-arg "--disable=servicelb@server:*" \
-            --image ghcr.io/defenseunicorns/uds-k3d/k3s:v1.35.4-k3s1 \
-            --wait
-          k3d kubeconfig get ${{ env.CLUSTER_NAME }} > ${{ env.KUBECONFIG }}
-          kubectl get nodes
+        run: python3 scripts/ci_cluster.py create
 
       - name: Verify local storage prerequisites
         id: local-storage
         if: steps.create-cluster.outcome == 'success'
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         timeout-minutes: 3
-        run: bash scripts/check-local-storage.sh
+        run: |
+          python3 scripts/ci_cluster.py guard
+          bash scripts/check-local-storage.sh
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
@@ -262,6 +255,7 @@ jobs:
         if: steps.local-storage.outcome == 'success'
         continue-on-error: true  # preserve diagnostics; the final bootstrap gate requires success
         run: |
+          python3 scripts/ci_cluster.py guard
           # download-init seeds the zarf-init package locally first; `zarf init`
           # does NOT auto-fetch it (the deploy-proof squad hit this exact blocker).
           uds zarf tools download-init
@@ -273,6 +267,7 @@ jobs:
         id: uds-core
         if: steps.zarf-init.outcome == 'success'
         run: |
+          python3 scripts/ci_cluster.py guard
           # These are Zarf packages, not a UDS bundle. Install the intended
           # slim layers in dependency order without expanding to full Core.
           for layer in base identity-authorization; do
@@ -286,19 +281,25 @@ jobs:
 
       - name: Capture bootstrap failure diagnostics
         if: always() && steps.create-cluster.outcome == 'success' && (steps.local-storage.outcome != 'success' || steps.zarf-init.outcome != 'success' || steps.uds-core.outcome != 'success')
-        timeout-minutes: 2
+        timeout-minutes: 3
         run: |
+          python3 scripts/ci_cluster.py guard
           # Metadata only: no Secrets, ConfigMaps, pod logs or credential contents.
-          kubectl --request-timeout=15s get storageclass || true
-          kubectl --request-timeout=15s get pvc -A || true
-          kubectl --request-timeout=15s get pods -A -o wide || true
-          kubectl --request-timeout=15s get events -A --field-selector type=Warning --sort-by=.metadata.creationTimestamp | tail -80 || true
+          # Service addresses/endpoints distinguish gateway allocation from pod readiness.
+          kubectl --request-timeout=10s get storageclass || true
+          kubectl --request-timeout=10s get pvc -A || true
+          kubectl --request-timeout=10s get pods -A -o wide || true
+          kubectl --request-timeout=10s get services -A -o wide || true
+          kubectl --request-timeout=10s get endpointslices.discovery.k8s.io -A -o wide || true
+          kubectl --request-timeout=10s get deployments,daemonsets -A -o wide || true
+          kubectl --request-timeout=10s get events -A --field-selector type=Warning --sort-by=.metadata.creationTimestamp | tail -80 || true
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
       - name: Apply SZL namespaces
         if: steps.uds-core.outcome == 'success'
         run: |
+          python3 scripts/ci_cluster.py guard
           kubectl apply -f configs/namespaces.yaml
           kubectl get ns | grep szl
         env:
@@ -307,6 +308,7 @@ jobs:
       - name: Apply Package CRs
         if: steps.uds-core.outcome == 'success'
         run: |
+          python3 scripts/ci_cluster.py guard
           for app in a11oy sentra amaru rosie killinchu defensive-control-plane; do
             kubectl apply -f configs/packages/package-${app}.yaml \
               -n szl-${app}
@@ -318,6 +320,7 @@ jobs:
       - name: Apply peat mesh nodes
         if: steps.uds-core.outcome == 'success'
         run: |
+          python3 scripts/ci_cluster.py guard
           kubectl apply -f configs/peat/ 2>/dev/null || echo "peat CRD not yet installed"
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
@@ -374,6 +377,7 @@ jobs:
       - name: Validate Package CR namespaces exist
         if: steps.uds-core.outcome == 'success'
         run: |
+          python3 scripts/ci_cluster.py guard
           for ns in szl-a11oy szl-sentra szl-amaru szl-rosie szl-killinchu szl-defensive-control-plane; do
             phase=$(kubectl get ns $ns -o jsonpath='{.status.phase}' 2>/dev/null || echo "Missing")
             if [ "$phase" = "Active" ]; then
@@ -418,10 +422,8 @@ jobs:
 
       - name: Tear down cluster
         if: always()
-        run: |
-          k3d cluster delete ${{ env.CLUSTER_NAME }} 2>/dev/null || true
-          docker volume prune -f --filter "label=app=k3d" 2>/dev/null || true
-          echo "✅  cluster torn down"
+        timeout-minutes: 3
+        run: python3 scripts/ci_cluster.py delete
 
       - name: Upload receipt artifact
         if: always()
