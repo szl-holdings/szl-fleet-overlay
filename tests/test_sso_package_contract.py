@@ -38,6 +38,16 @@ def static_package_paths(root):
 
 
 class SsoPackageContractTests(unittest.TestCase):
+    def assert_sso_defaults(self, client):
+        # The packaged UDS Core 1.5.0 schema applies these fields on creation.
+        # Compare types as well as values because Python considers False == 0.
+        defaults = {"protocolMappers": [], "enabled": True, "alwaysDisplayInConsole": False,
+                    "serviceAccountsEnabled": False, "publicClient": False}
+        for key, expected in defaults.items():
+            self.assertIn(key, client)
+            self.assertIs(type(client[key]), type(expected))
+            self.assertEqual(client[key], expected)
+
     def assert_packages(self, documents, domain):
         packages = [doc for doc in documents if doc and doc.get("kind") == "Package"]
         self.assertEqual(len(packages), len(EXPECTED_PACKAGES))
@@ -64,6 +74,7 @@ class SsoPackageContractTests(unittest.TestCase):
                 }])
                 self.assertEqual(len(package["spec"]["sso"]), 1)
                 client = package["spec"]["sso"][0]
+                self.assert_sso_defaults(client)
                 self.assertEqual(client["clientId"], f"uds-{name}")
                 self.assertEqual(client["secretConfig"]["name"], f"{name}-oidc-secret")
                 template = client["secretConfig"]["template"]
@@ -118,6 +129,10 @@ class SsoPackageContractTests(unittest.TestCase):
         self.assertEqual(len(examples), 2)
         for index, example in enumerate(examples):
             with self.subTest(example=index):
+                block = re.search(r"(?m)^      standardFlowEnabled: true\n"
+                                  r"((?:      [A-Za-z]+: .+\n){5})", example)
+                self.assertIsNotNone(block)
+                self.assert_sso_defaults(yaml.safe_load(block.group(1)))
                 template = re.search(r"(?m)^        template:\s*\n"
                                      r"((?:          .+\n){3})", example)
                 self.assertIsNotNone(template)
