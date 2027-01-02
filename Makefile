@@ -85,17 +85,7 @@ demo-status: ## [DEMO] Report all 5 flagships' status + receipt chain depth
 	  fi; \
 	done
 	@echo ""
-	@echo "Live HF Space health (internet fallback):"
-	@for app in a11oy sentra amaru rosie killinchu; do \
-	  status=$$(curl -sf --max-time 5 \
-	    https://szlholdings-$${app}.hf.space/api/health \
-	    -o /dev/null -w "%{http_code}" 2>/dev/null || echo "ERR"); \
-	  if [ "$${status}" = "200" ]; then \
-	    echo -e "  $(GREEN)✅  $${app}.hf.space  HTTP $${status}$(NC)"; \
-	  else \
-	    echo -e "  $(YELLOW)⚠️   $${app}.hf.space  HTTP $${status}$(NC)"; \
-	  fi; \
-	done
+	@python3 -I -B scripts/ci_space_liveness.py
 	@echo ""
 	@echo "Receipt chain:"
 	@if [ -f receipts/checksums.txt ]; then \

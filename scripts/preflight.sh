@@ -173,15 +173,18 @@ fi
 # ─────────────────────────────────────────────────────────
 echo ""
 echo "9. Network reachability"
-for url in \
-  "https://ghcr.io" \
-  "https://szlholdings-amaru.hf.space/api/health" \
-  "https://szlholdings-sentra.hf.space/api/health"; do
-  code=$(curl -sf --max-time 5 -o /dev/null -w "%{http_code}" "$url" 2>/dev/null || echo "ERR")
-  if [ "$code" = "200" ] || [ "$code" = "301" ] || [ "$code" = "302" ]; then
-    pass "Reachable: $url ($code)"
+url="https://ghcr.io"
+code=$(curl -s --max-time 5 -o /dev/null -w "%{http_code}" "$url" 2>/dev/null) || code=ERR
+if [ "$code" = "200" ] || [ "$code" = "301" ] || [ "$code" = "302" ]; then
+  pass "Reachable: $url ($code)"
+else
+  warn "Registry probe: $url ($code)"
+fi
+for app in amaru sentra; do
+  if python3 -I -B "$(dirname "${BASH_SOURCE[0]}")/ci_space_liveness.py" --check "$app"; then
+    pass "$app public liveness"
   else
-    warn "Not reachable: $url ($code) — airgap or network issue"
+    warn "$app public liveness unverified"
   fi
 done
 

@@ -424,24 +424,10 @@ jobs:
         env:
           KUBECONFIG: ${{ env.KUBECONFIG }}
 
-      - name: Smoke — live HF Space health checks
+      - name: Observe public HF Space liveness (advisory)
         if: steps.zarf-init.outcome == 'success'
-        run: |
-          PASS=0; FAIL=0
-          for app in a11oy sentra amaru rosie killinchu; do
-            code=$(curl -sf --max-time 10 \
-              https://szlholdings-${app}.hf.space/api/health \
-              -o /dev/null -w "%{http_code}" 2>/dev/null || echo "ERR")
-            if [ "$code" = "200" ]; then
-              echo "  ✅  $app.hf.space = $code"
-              PASS=$((PASS+1))
-            else
-              echo "  ⚠️   $app.hf.space = $code (non-critical: may be cold-starting)"
-              FAIL=$((FAIL+1))
-            fi
-          done
-          echo "HF Space health: PASS=$PASS  WARN=$FAIL"
-          # Don't fail CI on HF Space issues — they're external; cluster is the artifact
+        timeout-minutes: 2
+        run: python3 -I -B scripts/ci_space_liveness.py
 
       - name: Require verified in-cluster bootstrap
         if: always()
