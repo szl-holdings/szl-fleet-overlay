@@ -312,6 +312,20 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def hpa_identity(value: dict) -> tuple:
+    metadata = value["metadata"]
+    require(all(isinstance(metadata.get(key), str) and bool(metadata[key])
+                for key in ("uid", "resourceVersion")) and not metadata.get("deletionTimestamp"),
+            "Missing or terminating gateway HPA identity")
+    present = "generation" in metadata
+    generation = metadata.get("generation")
+    require(not present or (type(generation) is int and generation >= 0),
+            "Invalid gateway HPA generation")
+    require(isinstance(value.get("spec"), dict) and bool(value["spec"]), "Missing gateway HPA spec")
+    # Preserve optional-field presence: missing and explicit zero are not conflated.
+    return metadata["uid"], metadata["resourceVersion"], (present, generation), value["spec"]
+
+
 def verify_gateway(namespace: str, service: str, now: datetime | None = None) -> list[dict]:
     svc = json.loads(kubectl("get", "service", service, "-n", namespace, "-o", "json"))
     selector = svc["spec"]["selector"]
@@ -338,10 +352,13 @@ def verify_gateway(namespace: str, service: str, now: datetime | None = None) ->
                 {"apiVersion": "apps/v1", "kind": "Deployment", "name": service}]
     require(len(selected) == 1, "Missing or ambiguous gateway HPA")
     hpa = selected[0]
-    # Kubernetes 1.35's HPA controller does not populate the optional observedGeneration.
-    # Reject stale values if supplied; bind UID/spec/generation/resourceVersion across readback below.
+    # Kubernetes 1.35 HPA strategy/controller omit generation/observedGeneration.
+    # If supplied, require typed matching values; never invent a generation.
+    identity = hpa_identity(hpa)
+    observed_present = "observedGeneration" in hpa["status"]
     observed_generation = hpa["status"].get("observedGeneration")
-    require((observed_generation is None or observed_generation == hpa["metadata"]["generation"])
+    require((not observed_present or (type(observed_generation) is int
+            and "generation" in hpa["metadata"] and observed_generation == hpa["metadata"]["generation"]))
             and true_condition(hpa, "AbleToScale") and true_condition(hpa, "ScalingActive"), "Gateway HPA not active")
     wanted = hpa["spec"]["metrics"]
     actual = hpa["status"].get("currentMetrics", [])
@@ -360,9 +377,7 @@ def verify_gateway(namespace: str, service: str, now: datetime | None = None) ->
             require(target_type == "AverageValue", "Unexpected HPA target type")
             usage({"cpu": current.get("averageValue"), "memory": "0"})
     current_hpa = json.loads(kubectl("get", "hpa", hpa["metadata"]["name"], "-n", namespace, "-o", "json"))
-    require(all(current_hpa["metadata"][key] == hpa["metadata"][key]
-                for key in ("uid", "generation", "resourceVersion")) and current_hpa["spec"] == hpa["spec"],
-            "Gateway HPA changed during readback")
+    require(hpa_identity(current_hpa) == identity, "Gateway HPA changed during readback")
     return samples
 
 

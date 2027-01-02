@@ -191,7 +191,7 @@ class MetricsReadbackTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(metrics.ownership.OwnershipError):
                 metrics.usage({"cpu": value, "memory": "0"})
 
-    def gateway(self, mutations=None):
+    def gateway(self, mutations=None, final_mutation=None):
         namespace, service = "istio-admin-gateway", "admin-ingressgateway"
         hpa = {"metadata": {"name": service, "uid": "hpa-uid", "generation": 1, "resourceVersion": "9"},
                "spec": {"scaleTargetRef": {"apiVersion": "apps/v1", "kind": "Deployment", "name": service},
@@ -214,7 +214,10 @@ class MetricsReadbackTests(unittest.TestCase):
             if args[:3] == ("get", "hpa", "-n"):
                 return json.dumps({"items": [hpa]})
             if args[:3] == ("get", "hpa", service):
-                return json.dumps(hpa)
+                final = copy.deepcopy(hpa)
+                if final_mutation:
+                    final_mutation(final)
+                return json.dumps(final)
             raise AssertionError(args)
         with patch.object(metrics, "kubectl", side_effect=kube):
             metrics.verify_gateway(namespace, service, self.now)
@@ -222,6 +225,39 @@ class MetricsReadbackTests(unittest.TestCase):
     def test_gateway_hpa_accepts_zero_and_optional_observed_generation(self):
         self.gateway()
         self.gateway(lambda hpa, metric, pod: hpa["status"].update(observedGeneration=1))
+
+    def test_gateway_hpa_accepts_absent_generation_without_inventing_it(self):
+        self.gateway(lambda hpa, metric, pod: hpa["metadata"].pop("generation"))
+
+    def test_gateway_hpa_rejects_invalid_generation_and_observed_values(self):
+        for value in (None, True, "1", -1):
+            with self.subTest(generation=value), self.assertRaises(metrics.ownership.OwnershipError):
+                self.gateway(lambda hpa, metric, pod: hpa["metadata"].update(generation=value))
+        for value in (None, True, "1", -1, 0, 2):
+            with self.subTest(observed=value), self.assertRaises(metrics.ownership.OwnershipError):
+                self.gateway(lambda hpa, metric, pod: hpa["status"].update(observedGeneration=value))
+        def contradictory(hpa, metric, pod):
+            hpa["metadata"].pop("generation")
+            hpa["status"]["observedGeneration"] = 1
+        with self.assertRaises(metrics.ownership.OwnershipError):
+            self.gateway(contradictory)
+
+    def test_gateway_hpa_readback_binds_identity_spec_and_optional_presence(self):
+        changes = [lambda hpa: hpa["metadata"].update(uid="replacement"),
+                   lambda hpa: hpa["metadata"].pop("uid"),
+                   lambda hpa: hpa["metadata"].update(resourceVersion="10"),
+                   lambda hpa: hpa["metadata"].pop("resourceVersion"),
+                   lambda hpa: hpa["metadata"].update(deletionTimestamp="fixture-time"),
+                   lambda hpa: hpa["spec"].update(minReplicas=99),
+                   lambda hpa: hpa["metadata"].pop("generation"),
+                   lambda hpa: hpa["metadata"].update(generation=2)]
+        for index, change in enumerate(changes):
+            with self.subTest(change=index), self.assertRaises(metrics.ownership.OwnershipError):
+                self.gateway(final_mutation=change)
+        for value in (0, 1):
+            with self.subTest(new_generation=value), self.assertRaises(metrics.ownership.OwnershipError):
+                self.gateway(lambda hpa, metric, pod: hpa["metadata"].pop("generation"),
+                             lambda hpa: hpa["metadata"].update(generation=value))
 
     def test_gateway_hpa_missing_stale_inactive_or_nonnumeric_metrics_fail(self):
         mutations = [
