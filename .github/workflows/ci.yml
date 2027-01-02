@@ -20,6 +20,14 @@ jobs:
       - name: Install yamllint
         run: pip install yamllint
 
+      - name: Set up Helm for Package contract tests
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+        with:
+          version: v3.19.2
+
+      - name: Test smoke job failure isolation
+        run: python3 -B -m unittest discover -s tests -v
+
       - name: Lint YAML files
         run: |
           yamllint -d "{extends: relaxed, rules: {line-length: {max: 200}}}" \

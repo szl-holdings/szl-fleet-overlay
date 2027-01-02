@@ -85,17 +85,7 @@ demo-status: ## [DEMO] Report all 5 flagships' status + receipt chain depth
 	  fi; \
 	done
 	@echo ""
-	@echo "Live HF Space health (internet fallback):"
-	@for app in a11oy sentra amaru rosie killinchu; do \
-	  status=$$(curl -sf --max-time 5 \
-	    https://szlholdings-$${app}.hf.space/api/health \
-	    -o /dev/null -w "%{http_code}" 2>/dev/null || echo "ERR"); \
-	  if [ "$${status}" = "200" ]; then \
-	    echo -e "  $(GREEN)✅  $${app}.hf.space  HTTP $${status}$(NC)"; \
-	  else \
-	    echo -e "  $(YELLOW)⚠️   $${app}.hf.space  HTTP $${status}$(NC)"; \
-	  fi; \
-	done
+	@python3 -I -B scripts/ci_space_liveness.py
 	@echo ""
 	@echo "Receipt chain:"
 	@if [ -f receipts/checksums.txt ]; then \
@@ -179,7 +169,6 @@ cluster-create: ## Create k3d cluster with uds-k3d settings
 	    --k3s-arg "--disable=traefik@server:*" \
 	    --k3s-arg "--disable=metrics-server@server:*" \
 	    --k3s-arg "--disable=servicelb@server:*" \
-	    --k3s-arg "--disable=local-storage@server:*" \
 	    --image ghcr.io/defenseunicorns/uds-k3d/k3s:v1.35.4-k3s1 \
 	    --wait; \
 	  echo -e "  $(GREEN)✅  cluster created$(NC)"; \
@@ -191,6 +180,7 @@ cluster-create: ## Create k3d cluster with uds-k3d settings
 
 uds-init: ## Initialize zarf in the cluster
 	@echo -e "$(YELLOW)--- uds zarf init ---$(NC)"
+	@KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml bash scripts/check-local-storage.sh
 	@export KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml && \
 	  uds zarf tools download-init 2>/dev/null || true && \
 	  uds zarf init --confirm --log-level warn
@@ -200,7 +190,7 @@ uds-core-deploy: ## Deploy UDS Core (Istio, Keycloak, MetalLB, monitoring)
 	@echo -e "$(YELLOW)--- uds-core deploy ---$(NC)"
 	@echo "  Deploying uds-core $(UDS_CORE_TAG) (this takes 5-8 min)..."
 	@export KUBECONFIG=/tmp/szl-demo-kubeconfig.yaml && \
-	  uds deploy \
+	  uds zarf package deploy \
 	    oci://ghcr.io/defenseunicorns/packages/uds/core:$(UDS_CORE_TAG) \
 	    --confirm --log-level warn
 	@echo -e "  $(GREEN)✅  UDS Core ready$(NC)"

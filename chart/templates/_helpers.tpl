@@ -61,7 +61,7 @@ spec:
         remoteSelector:
           app.kubernetes.io/name: keycloak
         port: 8443
-        remoteProtocol: TLS
+        remoteProtocol: TCP
       {{- if .app.peatEnabled }}
       - direction: Egress
         description: "Peat mesh QUIC CRDT sync"
@@ -90,6 +90,11 @@ spec:
       webOrigins:
         - {{ printf "https://%s.%s" .name .global.domain | quote }}
       standardFlowEnabled: true
+      protocolMappers: []
+      enabled: true
+      alwaysDisplayInConsole: false
+      serviceAccountsEnabled: false
+      publicClient: false
       enableAuthserviceSelector:
         app: szl-{{ .name }}
       groups:
@@ -97,9 +102,9 @@ spec:
           - {{ .global.ssoGroup }}
       secretConfig:
         name: szl-{{ .name }}-oidc-secret
-        template: |
-          OIDC_CLIENT_ID: "{{"{{"}} .clientId {{"}}"}}"
-          OIDC_CLIENT_SECRET: "{{"{{"}} .secret {{"}}"}}"
+        template:
+          OIDC_CLIENT_ID: "clientField(clientId)"
+          OIDC_CLIENT_SECRET: "clientField(secret)"
           OIDC_ISSUER: "https://sso.{{ .global.domain }}/realms/uds"
   monitor:
     - description: {{ printf "szl-%s Prometheus metrics" .name | quote }}

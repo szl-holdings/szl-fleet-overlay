@@ -17,6 +17,10 @@ EXTRA_PATHS = (
     "tasks.yaml",
     "receipts/doctrine-pin.yaml",
     "scripts/source_checksums.py",
+    "scripts/ci_cluster.py",
+    "scripts/ci_namespaces.py",
+    "scripts/ci_packages.py",
+    "scripts/ci_space_liveness.py",
 )
 LINE_RE = re.compile(r"^([0-9a-f]{64})  ([^\x00\r\n]+)$")
 

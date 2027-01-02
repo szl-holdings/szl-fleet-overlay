@@ -271,25 +271,12 @@ curl -s https://szlholdings-sentra.hf.space/api/sentra/v1/audit-log \
 
 ### Beat 3 — Receipt chain verification (45 sec)
 
-> "The receipt chain is doctrine-pinned: v11, 749 declarations, 14 axioms, 163 open sorries — we're honest about what's a theorem and what's a conjecture."
+Read the doctrine pin directly from the local modeled receipt. A public liveness
+response cannot verify receipt contents.
 
 ```bash
-curl -s https://szlholdings-amaru.hf.space/api/health | python3 -m json.tool
+head -n 1 receipts/demo-receipts.jsonl | python3 -c 'import json,sys; print(json.load(sys.stdin)["doctrine"])'
 ```
-
-**Expected:**
-```json
-{
-  "status": "healthy",
-  "doctrine": "v11",
-  "declarations": 749,
-  "axioms": 14,
-  "sorries": 163,
-  "lambda_status": "Conjecture 1"
-}
-```
-
-> "Λ is Conjecture 1. Not a theorem — we're 70 lines of Lean away from closing it. That honest disclosure is itself the differentiator. Defense evaluators can verify this claim against our Zenodo DOI right now."
 
 ```bash
 # Show the local receipt chain we seeded
@@ -362,24 +349,19 @@ kubectl describe pod -n szl-a11oy -l app=szl-a11oy | grep -A5 Events
 
 ---
 
-### 4.4 HF Space Cold Start (HTTP 503 / 500)
+### 4.4 Public Space liveness warnings
 
-**Symptom:** `make demo-status` shows HF Space health = ERR or HTTP 503.
+Run the same checks used by CI and `make demo-status`.
 
-**Context:** HF Spaces free tier "sleeps" after 30 minutes of no traffic. Cold start takes 30–90 seconds.
-
-**Fix:**
 ```bash
-# Wake all 5 spaces (hit them once each):
-for app in a11oy sentra amaru rosie killinchu; do
-  curl -sf https://szlholdings-$app.hf.space/api/health -o /dev/null && echo "$app awake" || echo "$app sleeping..."
-done
-# Wait 90 seconds, retry
-sleep 90
-make demo-status
+python3 -I -B scripts/ci_space_liveness.py
 ```
 
-**Prevention:** Hit the spaces 5 minutes before the demo to ensure they're warm.
+The probe checks HTTP 200, JSON content, the Space identity and the expected
+status. A11oy and Killinchu use `/api/health`. Sentra, Amaru and Rosie use
+`/healthz`. Sentra reports process liveness separately from production
+readiness. A warning names the failed check. Confirm the route and provider
+status before attributing a warning to a cold start.
 
 ---
 
@@ -588,13 +570,11 @@ kubectl get nodes
 kubectl get pods -A
 kubectl get packages -A
 
-# Wake HF Spaces
-for app in a11oy sentra amaru rosie killinchu; do
-  curl -sf https://szlholdings-$app.hf.space/api/health -o /dev/null && echo "$app: awake"
-done
+# Check public Space liveness
+python3 -I -B scripts/ci_space_liveness.py
 
-# Quick receipt check
-curl -s https://szlholdings-amaru.hf.space/api/health | python3 -m json.tool
+# Inspect the local modeled receipt
+head -n 1 receipts/demo-receipts.jsonl | python3 -m json.tool
 
 # Sentra verdict
 curl -s -X POST https://szlholdings-sentra.hf.space/api/sentra/v1/verdict \
