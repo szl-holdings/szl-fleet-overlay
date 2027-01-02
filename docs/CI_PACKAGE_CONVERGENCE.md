@@ -1,6 +1,23 @@
 # CI Package convergence and optional Peat scope
 
-The public smoke cluster now distinguishes API admission from operator
+## Disposable namespace setup
+
+The public job initializes all six namespaced markers through ordinary Zarf
+deployment before Package creation. The cluster guard runs before and after
+API operations. Existing namespaces and registry state are rejected. The
+helper records namespace UIDs, labels, specs, marker identities and server-side
+registry metadata. It never requests Secret bodies. The final readback
+rechecks those bindings and requires all six namespaces to remain Active.
+Registry metadata alone cannot prove a successful image pull.
+
+This follows the [maintained overlay at 5f171a38](https://github.com/szl-holdings/uds-bundles/tree/5f171a3809b2d0705d6084c603ceabe0d1c1dd33/fleet-overlay).
+Only the public CI prerequisites are used here. This repository remains
+historical. The smoke uses disposable, unsigned namespace markers and makes
+no release-signing or production claim.
+
+## Package reconciliation
+
+The public smoke cluster distinguishes API admission from operator
 reconciliation. Its fixed six Fleet Package manifests are created only when all
 six identities are absent. Creation is atomic per object; a collision after the
 preflight fails instead of adopting or updating the resource.
@@ -18,14 +35,19 @@ controller logs, external credentials or new workloads are read or installed.
 These requirements follow pinned Core 1.5.0 source. The successful reconciler sets
 Ready, a true readiness condition and the current generation; its failure helper
 retries and then marks Failed. `ReconciliationComplete` alone proves nothing:
-Core uses that reason with false conditions too. Admission does not mutate the
-Package spec, and the pinned schema has no defaults.
+Core uses that reason with false conditions too. The packaged CRD supplies five SSO
+defaults. Both manifest families and the chart declare them before admission
+so the strict spec comparison stays in effect.
 The metrics prerequisite's existing current-generation Package check now also
 requires exactly one `Ready=True` condition; its TLS, freshness and HPA checks
 remain intact.
 
 Peat remains an optional repository component requiring a separately installed
-operator. The CI helper reads CRD discovery explicitly. A confirmed missing
+operator. The CI helper validates the generic `v1/List` returned by
+`kubectl get customresourcedefinitions -o json`. It requires a successful
+command, complete pagination, valid CRD identities and unique names and UIDs.
+The regression suite replays four synthetic kubectl client responses and
+checks rejection of partial output from a failed command. A confirmed missing
 PeatNode CRD performs no write and reports **UNQUALIFIED**. Discovery/access errors,
 malformed or ambiguous definitions, an unserved API version, or an unestablished
 CRD fail. With a compatible established CRD, only the five exact repository

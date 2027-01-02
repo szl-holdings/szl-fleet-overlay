@@ -7,20 +7,113 @@ security boundary against an actor who can rewrite this runner's files or daemon
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
+import selectors
+import signal
 import subprocess
 import sys
+import time
 
 
 class OwnershipError(RuntimeError):
     pass
 
 
+def stop_process(process: subprocess.Popen, grace: float = 1.0) -> None:
+    """Stop only an owned, unreaped fresh group; allow bounded nested cleanup."""
+    if not 0 <= grace <= 2:
+        raise ValueError("Invalid process cleanup grace")
+    # WNOWAIT confirms the leader is still our child without releasing its PID.
+    # Never signal a PID/group after a previous wait/poll may have reaped it.
+    status = os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT)
+    try:
+        if status is None and grace:
+            try:
+                os.killpg(process.pid, signal.SIGINT)
+            except ProcessLookupError:
+                # The owned group may exit between observation and signaling.
+                pass
+            deadline = time.monotonic() + grace
+            while time.monotonic() < deadline:
+                if os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                    break
+                time.sleep(min(0.02, max(0, deadline - time.monotonic())))
+    finally:
+        # Even if the leader exited, an ignoring descendant may remain in its
+        # group. The unreaped leader prevents this group ID from being reused.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            # An already absent group needs no signal; reap our leader below.
+            pass
+        process.wait(timeout=5)
+
+
+def bounded_process(args, timeout: float = 30, *, capture: bool = True,
+                    cwd: Path | None = None) -> subprocess.CompletedProcess:
+    """Run a synchronous owned group, retaining at most 4 MiB of readback.
+
+    Local stage wrappers discard output and allow two seconds for nested Python
+    cleanup; their captured daemon-command children allow one second. SIGKILL
+    follows the bounded grace and never targets the shared Docker daemon.
+    """
+    output = bytearray()
+    total = 0
+    exited = False
+    selector = selectors.DefaultSelector()
+    process = None
+    deadline = time.monotonic() + timeout
+    try:
+        process = subprocess.Popen(args, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                   stderr=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                   start_new_session=True, cwd=cwd)
+        if capture:
+            for stream in (process.stdout, process.stderr):
+                selector.register(stream, selectors.EVENT_READ)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(args, timeout)
+            if not exited and os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOHANG | os.WNOWAIT):
+                stop_process(process, grace=0)
+                exited = True
+            if not selector.get_map():
+                if exited:
+                    break
+                time.sleep(min(remaining, 0.02))
+                continue
+            for key, _ in selector.select(min(remaining, 0.1)):
+                data = os.read(key.fd, 65536)
+                if not data:
+                    selector.unregister(key.fileobj)
+                    continue
+                total += len(data)
+                if total > 4 * 1024 * 1024:
+                    raise OwnershipError("Cluster command output exceeds the bounded readback limit")
+                if key.fileobj is process.stdout:
+                    output.extend(data)
+    except BaseException:
+        if process is not None and process.returncode is None:
+            stop_process(process, grace=1.0 if capture else 2.0)
+        raise
+    finally:
+        selector.close()
+        if process is not None:
+            for stream in (process.stdout, process.stderr):
+                if stream is not None:
+                    stream.close()
+    # Match subprocess text-mode decoding and universal-newline behavior.
+    text = io.TextIOWrapper(io.BytesIO(output)).read() if capture else None
+    return subprocess.CompletedProcess(args, process.returncode, stdout=text)
+
+
 def run(*args: str, timeout: int = 30) -> str:
-    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    result = bounded_process(args, timeout=timeout)
     if result.returncode:
         # Do not print daemon inspection payloads, kubeconfig, or command stderr.
         raise OwnershipError(f"{args[0]} {args[1]} failed (exit {result.returncode})")
